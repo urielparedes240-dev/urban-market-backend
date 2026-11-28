@@ -83,3 +83,74 @@ export const transferStock = async (req: AuthRequest, res: Response): Promise<vo
     res.status(400).json({ error: 'Fallo en el traslado', details: error.message });
   }
 };
+
+export const getTransfers = async (_req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const transfers = await prisma.stockTransfer.findMany({
+      orderBy: { id: 'desc' },
+      include: {
+        product: { select: { name: true, sku: true } },
+        // Si en tu schema.prisma la relación con usuario tiene otro nombre, ajústalo aquí
+        responsible: { select: { name: true } }
+      }
+    });
+
+    res.status(200).json({ transfers });
+  } catch (error: any) {
+    res.status(500).json({ error: 'Error al obtener traslados', details: error.message });
+  }
+};
+
+export const adjustStockMulti = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { product_id, branch_ids, mode, amount } = req.body;
+    const qty = Number(amount);
+
+    if (!Array.isArray(branch_ids) || branch_ids.length === 0) {
+      res.status(400).json({ error: 'Debe seleccionar al menos una sede.' });
+      return;
+    }
+
+    if (isNaN(qty) || qty < 0) {
+      res.status(400).json({ error: 'La cantidad debe ser un número válido mayor o igual a 0.' });
+      return;
+    }
+
+    const updatedStocks = await prisma.$transaction(async (tx) => {
+      const results = [];
+
+      for (const bId of branch_ids) {
+        const branchId = Number(bId);
+        const prodId = Number(product_id);
+
+        const current = await tx.inventoryStock.findUnique({
+          where: { product_id_branch_id: { product_id: prodId, branch_id: branchId } }
+        });
+
+        const currentQty = current?.stock_quantity ?? 0;
+        let newQty = currentQty;
+
+        if (mode === 'set') newQty = Math.max(0, qty);
+        else if (mode === 'add') newQty = currentQty + qty;
+        else if (mode === 'subtract') newQty = Math.max(0, currentQty - qty);
+
+        const updated = await tx.inventoryStock.upsert({
+          where: { product_id_branch_id: { product_id: prodId, branch_id: branchId } },
+          update: { stock_quantity: newQty },
+          create: { product_id: prodId, branch_id: branchId, stock_quantity: newQty }
+        });
+
+        results.push(updated);
+      }
+
+      return results;
+    });
+
+    res.status(200).json({
+      message: 'Stock ajustado correctamente',
+      stocks: updatedStocks
+    });
+  } catch (error: any) {
+    res.status(400).json({ error: 'Error al ajustar stock', details: error.message });
+  }
+};

@@ -4,17 +4,17 @@ import { prisma } from '../config/prisma.js';
 
 export const getProducts = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const branchId = req.user?.branch_id;
+    const includeInactive = req.query.includeInactive === 'true';
 
-    // Obtenemos todos los productos activos y adjuntamos el stock específico de la sede del usuario
     const products = await prisma.product.findMany({
-      where: { status: true },
+      where: includeInactive ? {} : { status: true },
+      orderBy: { id: 'desc' },
       include: {
         inventory: {
-          where: { branch_id: branchId },
-          select: { 
-            stock_quantity: true, 
-            branch: { select: { name: true } } 
+          select: {
+            branch_id: true,
+            stock_quantity: true,
+            branch: { select: { name: true } }
           }
         }
       }
@@ -30,9 +30,7 @@ export const createProduct = async (req: AuthRequest, res: Response): Promise<vo
   try {
     const { sku, barcode, name, brand, category, price, cost, initial_stock, branch_id } = req.body;
 
-    // Usamos transacción por si falla la creación del stock, que no se guarde un producto huérfano
     const result = await prisma.$transaction(async (tx) => {
-      
       const newProduct = await tx.product.create({
         data: {
           sku,
@@ -45,7 +43,6 @@ export const createProduct = async (req: AuthRequest, res: Response): Promise<vo
         }
       });
 
-      // Si el admin envía un stock inicial, lo asignamos a la sede especificada
       if (initial_stock !== undefined && branch_id) {
         await tx.inventoryStock.create({
           data: {
@@ -58,7 +55,15 @@ export const createProduct = async (req: AuthRequest, res: Response): Promise<vo
 
       return await tx.product.findUnique({
         where: { id: newProduct.id },
-        include: { inventory: true }
+        include: {
+          inventory: {
+            select: {
+              branch_id: true,
+              stock_quantity: true,
+              branch: { select: { name: true } }
+            }
+          }
+        }
       });
     });
 
@@ -66,20 +71,20 @@ export const createProduct = async (req: AuthRequest, res: Response): Promise<vo
       message: 'Producto creado exitosamente',
       product: result
     });
-
   } catch (error: any) {
+    if (error.code === 'P2002') {
+      res.status(400).json({ error: 'El SKU o código de barras ya está registrado.' });
+      return;
+    }
     res.status(500).json({ error: 'Error al crear producto', details: error.message });
   }
 };
 
-// Añadir al final de src/controllers/product.controller.ts
-
 export const updateProduct = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { name, price, cost, status, deactivation_reason } = req.body;
+    const { sku, barcode, name, brand, category, price, cost, status, deactivation_reason } = req.body;
 
-    // Verificar que el producto existe antes de actualizar
     const existingProduct = await prisma.product.findUnique({
       where: { id: Number(id) }
     });
@@ -89,7 +94,6 @@ export const updateProduct = async (req: AuthRequest, res: Response): Promise<vo
       return;
     }
 
-    // Si se envía status false (baja), exigimos un motivo según las reglas de tu ERP
     if (status === false && !deactivation_reason) {
       res.status(400).json({ error: 'Debe especificar un motivo (deactivation_reason) para dar de baja el producto.' });
       return;
@@ -98,11 +102,25 @@ export const updateProduct = async (req: AuthRequest, res: Response): Promise<vo
     const updatedProduct = await prisma.product.update({
       where: { id: Number(id) },
       data: {
-        name: name || undefined, // Si no se envía, mantiene el actual
-        price: price ? Number(price) : undefined,
-        cost: cost ? Number(cost) : undefined,
+        sku: sku ?? undefined,
+        barcode: barcode ?? undefined,
+        name: name ?? undefined,
+        brand: brand ?? undefined,
+        category: category ?? undefined,
+        price: price !== undefined ? Number(price) : undefined,
+        cost: cost !== undefined ? Number(cost) : undefined,
         status: status !== undefined ? Boolean(status) : undefined,
-        deactivation_reason: status === false ? deactivation_reason : null,
+        deactivation_reason:
+          status === false ? deactivation_reason : status === true ? null : undefined,
+      },
+      include: {
+        inventory: {
+          select: {
+            branch_id: true,
+            stock_quantity: true,
+            branch: { select: { name: true } }
+          }
+        }
       }
     });
 
@@ -110,8 +128,11 @@ export const updateProduct = async (req: AuthRequest, res: Response): Promise<vo
       message: status === false ? 'Producto dado de baja exitosamente' : 'Producto actualizado exitosamente',
       product: updatedProduct
     });
-
   } catch (error: any) {
+    if (error.code === 'P2002') {
+      res.status(400).json({ error: 'El SKU o código de barras ya pertenece a otro producto.' });
+      return;
+    }
     res.status(500).json({ error: 'Error al actualizar el producto', details: error.message });
   }
 };
