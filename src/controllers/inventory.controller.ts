@@ -7,48 +7,62 @@ export const transferStock = async (req: AuthRequest, res: Response): Promise<vo
     const { origin_branch_id, dest_branch_id, product_id, quantity, guide_number } = req.body;
     const responsibleId = req.user?.id;
 
-    if (origin_branch_id === dest_branch_id) {
+    const originId = Number(origin_branch_id);
+    const destId = Number(dest_branch_id);
+    const prodId = Number(product_id);
+    const qty = Number(quantity);
+
+    if (
+      !Number.isInteger(originId) || originId <= 0 ||
+      !Number.isInteger(destId) || destId <= 0 ||
+      !Number.isInteger(prodId) || prodId <= 0
+    ) {
+      res.status(400).json({ error: 'Los IDs de sede origen, sede destino y producto deben ser números enteros válidos.' });
+      return;
+    }
+
+    if (originId === destId) {
       res.status(400).json({ error: 'La sede de origen y destino no pueden ser la misma.' });
       return;
     }
 
-    if (quantity <= 0) {
-      res.status(400).json({ error: 'La cantidad a trasladar debe ser mayor a 0.' });
+    if (!Number.isInteger(qty) || qty <= 0) {
+      res.status(400).json({ error: 'La cantidad a trasladar debe ser un número entero mayor a 0.' });
       return;
     }
 
-    // Iniciamos la transacción segura
     const result = await prisma.$transaction(async (tx) => {
-      
       // 1. Verificar si la sede origen tiene stock suficiente
       const originStock = await tx.inventoryStock.findUnique({
-        where: { 
-          product_id_branch_id: { product_id: Number(product_id), branch_id: Number(origin_branch_id) } 
+        where: {
+          product_id_branch_id: { product_id: prodId, branch_id: originId }
         }
       });
 
-      if (!originStock || originStock.stock_quantity < quantity) {
-        throw new Error('Stock insuficiente en la sede de origen para realizar el traslado.');
+      if (!originStock || originStock.stock_quantity < qty) {
+        throw new Error(
+          `Stock insuficiente en la sede de origen para realizar el traslado (disponible: ${originStock?.stock_quantity ?? 0}).`
+        );
       }
 
       // 2. Descontar stock en la sede de origen
       await tx.inventoryStock.update({
-        where: { 
-          product_id_branch_id: { product_id: Number(product_id), branch_id: Number(origin_branch_id) } 
+        where: {
+          product_id_branch_id: { product_id: prodId, branch_id: originId }
         },
-        data: { stock_quantity: { decrement: Number(quantity) } }
+        data: { stock_quantity: { decrement: qty } }
       });
 
       // 3. Aumentar stock en destino (upsert: si no existe el registro allí, lo crea)
       await tx.inventoryStock.upsert({
-        where: { 
-          product_id_branch_id: { product_id: Number(product_id), branch_id: Number(dest_branch_id) } 
+        where: {
+          product_id_branch_id: { product_id: prodId, branch_id: destId }
         },
-        update: { stock_quantity: { increment: Number(quantity) } },
-        create: { 
-          product_id: Number(product_id), 
-          branch_id: Number(dest_branch_id), 
-          stock_quantity: Number(quantity) 
+        update: { stock_quantity: { increment: qty } },
+        create: {
+          product_id: prodId,
+          branch_id: destId,
+          stock_quantity: qty
         }
       });
 
@@ -60,13 +74,17 @@ export const transferStock = async (req: AuthRequest, res: Response): Promise<vo
       const transfer = await tx.stockTransfer.create({
         data: {
           code,
-          origin_branch_id: Number(origin_branch_id),
-          dest_branch_id: Number(dest_branch_id),
-          product_id: Number(product_id),
-          quantity: Number(quantity),
-          guide_number: guide_number || null,
+          origin_branch_id: originId,
+          dest_branch_id: destId,
+          product_id: prodId,
+          quantity: qty,
+          guide_number: guide_number?.trim() || null,
           responsible_id: responsibleId,
-          status: 'COMPLETADO' 
+          status: 'COMPLETADO'
+        },
+        include: {
+          product: { select: { name: true, sku: true } },
+          responsible: { select: { name: true } }
         }
       });
 
@@ -77,10 +95,8 @@ export const transferStock = async (req: AuthRequest, res: Response): Promise<vo
       message: 'Traslado de stock completado exitosamente',
       transfer: result
     });
-
   } catch (error: any) {
-    // Capturamos el error personalizado de stock insuficiente o errores de Prisma
-    res.status(400).json({ error: 'Fallo en el traslado', details: error.message });
+    res.status(400).json({ error: error.message || 'Fallo en el traslado', details: error.message });
   }
 };
 
@@ -90,7 +106,6 @@ export const getTransfers = async (_req: AuthRequest, res: Response): Promise<vo
       orderBy: { id: 'desc' },
       include: {
         product: { select: { name: true, sku: true } },
-        // Si en tu schema.prisma la relación con usuario tiene otro nombre, ajústalo aquí
         responsible: { select: { name: true } }
       }
     });
@@ -104,25 +119,39 @@ export const getTransfers = async (_req: AuthRequest, res: Response): Promise<vo
 export const adjustStockMulti = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { product_id, branch_ids, mode, amount } = req.body;
+    const prodId = Number(product_id);
     const qty = Number(amount);
+
+    if (!Number.isInteger(prodId) || prodId <= 0) {
+      res.status(400).json({ error: 'ID de producto inválido.' });
+      return;
+    }
 
     if (!Array.isArray(branch_ids) || branch_ids.length === 0) {
       res.status(400).json({ error: 'Debe seleccionar al menos una sede.' });
       return;
     }
 
-    if (isNaN(qty) || qty < 0) {
-      res.status(400).json({ error: 'La cantidad debe ser un número válido mayor o igual a 0.' });
+    const validBranchIds = branch_ids.map((id) => Number(id));
+    if (validBranchIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+      res.status(400).json({ error: 'Todas las sedes seleccionadas deben tener un ID numérico válido.' });
+      return;
+    }
+
+    if (!['set', 'add', 'subtract'].includes(mode)) {
+      res.status(400).json({ error: 'Modo de ajuste inválido. Use "set", "add" o "subtract".' });
+      return;
+    }
+
+    if (Number.isNaN(qty) || qty < 0 || !Number.isInteger(qty)) {
+      res.status(400).json({ error: 'La cantidad debe ser un número entero mayor o igual a 0.' });
       return;
     }
 
     const updatedStocks = await prisma.$transaction(async (tx) => {
       const results = [];
 
-      for (const bId of branch_ids) {
-        const branchId = Number(bId);
-        const prodId = Number(product_id);
-
+      for (const branchId of validBranchIds) {
         const current = await tx.inventoryStock.findUnique({
           where: { product_id_branch_id: { product_id: prodId, branch_id: branchId } }
         });

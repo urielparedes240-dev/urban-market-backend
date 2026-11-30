@@ -34,7 +34,7 @@ export const verifyToken = (req: AuthRequest, res: Response, next: NextFunction)
     
     next(); // El token es válido, pasamos a la ruta solicitada
   } catch (error) {
-    res.status(403).json({ error: 'Token inválido o ha expirado' });
+    res.status(401).json({ error: 'Token inválido o ha expirado' });
     return;
   }
 };

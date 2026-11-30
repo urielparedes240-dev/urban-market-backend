@@ -14,6 +14,7 @@ import inventoryRoutes from './routes/inventory.routes.js';
 import dashboardRoutes from './routes/dashboard.routes.js';
 import workerRoutes from './routes/worker.routes.js';
 import accountingRoutes from './routes/accounting.routes.js';
+import branchRoutes from './routes/branch.routes.js';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -43,6 +44,7 @@ app.use('/api/inventario', inventoryRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/rrhh', workerRoutes);
 app.use('/api/contabilidad', accountingRoutes);
+app.use('/api/sedes', branchRoutes);
 
 app.get('/api/status', async (req: Request, res: Response) => {
   try {

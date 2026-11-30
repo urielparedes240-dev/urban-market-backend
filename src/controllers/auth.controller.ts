@@ -44,8 +44,19 @@ export const loginUser = async (req: Request, res: Response): Promise<void> => {
       user: {
         id: user.id,
         name: user.name,
+        email: user.email,
         role: user.role,
-        branch: user.branch?.name || 'Corporativo'
+        dni: user.dni,
+        phone: user.phone,
+        branch_id: user.branch_id,
+        branch_name: user.branch?.name || 'Corporativo',
+        branch: user.branch
+          ? {
+              id: user.branch.id,
+              code: user.branch.code,
+              name: user.branch.name
+            }
+          : null
       }
     });
 
